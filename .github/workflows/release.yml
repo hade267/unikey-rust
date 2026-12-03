@@ -110,16 +110,17 @@ jobs:
           }
           $sizeKb = [math]::Round((Get-Item "dist/unikey-rust.exe").Length / 1KB, 1)
           $sha = (Get-Content "dist/SHA256SUMS.txt").Trim()
-          $body = @"
-$notes
-
----
-
-### Tệp phát hành
-- `unikey-rust.exe` ($sizeKb KB, đơn tệp Windows x64, chạy mặc định quyền Administrator)
-- SHA256: ``$sha``
-"@
-          Set-Content -Encoding UTF8 -Path "dist/RELEASE_NOTES.md" -Value $body
+          $bt = [char]96
+          $lines = @(
+            $notes,
+            "",
+            "---",
+            "",
+            "### Tệp phát hành",
+            "- ${bt}unikey-rust.exe${bt} ($sizeKb KB, Windows x64)",
+            "- SHA256: ${bt}$sha${bt}"
+          )
+          Set-Content -Encoding UTF8 -Path "dist/RELEASE_NOTES.md" -Value ($lines -join "`n")
 
       - name: Create or update GitHub Release
         env:
