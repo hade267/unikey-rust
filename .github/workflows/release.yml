@@ -1,0 +1,139 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number without leading v (e.g. 0.1.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build & Publish UniKey Rust (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version and tag
+        id: meta
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $ver = "${{ inputs.version }}".Trim().TrimStart('v', 'V')
+            $tag = "v$ver"
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.TrimStart('v', 'V')
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z\.-]+)?$') {
+            throw "Invalid semantic version: $ver"
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Release version: $ver (tag: $tag)"
+
+      - name: Sync workspace version in rust/Cargo.toml
+        run: |
+          $path = "rust/Cargo.toml"
+          $content = Get-Content -Raw -Path $path
+          $updated = [regex]::Replace($content, '(?m)^version\s*=\s*"[^"]+"', "version = `"${{ steps.meta.outputs.version }}`"")
+          Set-Content -Path $path -Value $updated -NoNewline
+
+      - name: Install Rust GNU toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable-x86_64-pc-windows-gnu
+          components: clippy
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Verify Clippy & tests
+        working-directory: rust
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build standalone unikey-rust.exe
+        working-directory: rust
+        env:
+          UNIKEY_GITHUB_REPO: ${{ github.repository }}
+        run: |
+          cargo build --release -p unikey-windows
+          New-Item -ItemType Directory -Force -Path ../dist | Out-Null
+          Copy-Item -LiteralPath "target/release/unikey-rust.exe" -Destination "../dist/unikey-rust.exe" -Force
+
+      - name: Generate SHA256 checksum
+        working-directory: dist
+        run: |
+          $hash = (Get-FileHash -Algorithm SHA256 -Path "unikey-rust.exe").Hash.ToLower()
+          "$hash  unikey-rust.exe" | Out-File -Encoding ascii -FilePath "SHA256SUMS.txt"
+          Get-Content "SHA256SUMS.txt"
+
+      - name: Extract changelog notes
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $notes = ""
+          if (Test-Path "CHANGELOG.md") {
+            $raw = Get-Content -Raw -Encoding UTF8 -Path "CHANGELOG.md"
+            $pattern = "(?ms)^##\s+\[$([regex]::Escape($ver))\][^\r\n]*\r?\n(.*?)(?=^##\s+\[|\z)"
+            $m = [regex]::Match($raw, $pattern)
+            if ($m.Success) {
+              $notes = $m.Groups[1].Value.Trim()
+            }
+          }
+          if (-not $notes) {
+            $prevTag = git describe --tags --abbrev=0 HEAD^ 2>$null
+            if ($prevTag) {
+              $commits = git log "$prevTag..HEAD" --pretty=format:"- %s (%h)"
+            } else {
+              $commits = git log -n 20 --pretty=format:"- %s (%h)"
+            }
+            $notes = "### Thay đổi`n$commits"
+          }
+          $sizeKb = [math]::Round((Get-Item "dist/unikey-rust.exe").Length / 1KB, 1)
+          $sha = (Get-Content "dist/SHA256SUMS.txt").Trim()
+          $body = @"
+$notes
+
+---
+
+### Tệp phát hành
+- `unikey-rust.exe` ($sizeKb KB, đơn tệp Windows x64, chạy mặc định quyền Administrator)
+- SHA256: ``$sha``
+"@
+          Set-Content -Encoding UTF8 -Path "dist/RELEASE_NOTES.md" -Value $body
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $title = "UniKey Rust $tag"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag dist/unikey-rust.exe dist/SHA256SUMS.txt --clobber
+            gh release edit $tag --title $title --notes-file dist/RELEASE_NOTES.md
+          } else {
+            gh release create $tag dist/unikey-rust.exe dist/SHA256SUMS.txt `
+              --target "${{ github.sha }}" `
+              --title $title `
+              --notes-file dist/RELEASE_NOTES.md
+          }

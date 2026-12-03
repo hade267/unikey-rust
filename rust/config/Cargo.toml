@@ -1,0 +1,7 @@
+[package]
+name = "unikey-config"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+unikey-encoding = { path = "../encoding" }

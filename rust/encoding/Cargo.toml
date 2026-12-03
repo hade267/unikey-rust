@@ -1,0 +1,4 @@
+[package]
+name = "unikey-encoding"
+edition.workspace = true
+version.workspace = true

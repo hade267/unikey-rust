@@ -1,0 +1,11 @@
+[package]
+name = "uvconv"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+unikey-encoding = { path = "../encoding" }
+unikey-rtf = { path = "../rtf" }
+
+[target.'cfg(windows)'.dependencies]
+unikey-clipboard = { path = "../clipboard" }

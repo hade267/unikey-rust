@@ -1,0 +1,26 @@
+# Changelog
+
+Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhận tại tệp này.
+Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/) và tuân thủ [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-03
+
+### Thêm mới
+- **Engine gõ tiếng Việt thuần Rust (`unikey-core`)**:
+  - Hỗ trợ đầy đủ `Telex`, `Simple Telex`, `VNI`, `VIQR`, `Microsoft` và nạp `Keymap` tùy chỉnh.
+  - Bộ kiểm tra chính tả theo cấu trúc âm tiết tiếng Việt `C1 - V - C2` (70 tổ hợp nguyên âm, tự động khôi phục từ không phải tiếng Việt, bỏ dấu tự do, đặt dấu kiểu mới `oà, uý` hoặc kiểu cũ `òa, úy`, `Esc` hoàn nguyên phím thô).
+  - Bộ đệm lịch sử 16 từ cho phép `Backspace` qua khoảng trắng và tự căn lại vị trí dấu thanh.
+  - Chế độ gõ nhanh `Quick Telex` (`cc->ch`, `gg->gi`, `kk->kh`, `nn->ng`, `pp->ph`, `qq->qu`, `tt->th`).
+  - Gõ tắt thông minh (theo ngữ cảnh viết hoa/thường, tùy chọn gõ tắt khi tắt tiếng Việt) kèm biến động `%date%`, `%time%`, `%datetime%`, `%year%`.
+- **Ứng dụng Windows đơn tệp (`unikey-rust.exe`)**:
+  - Một file `.exe` duy nhất (~680 KB), không phụ thuộc DLL ngoài, tự động nhúng biểu tượng ứng dụng và manifest chạy quyền Administrator mặc định.
+  - Giao diện chuẩn UniKey (`Thu gọn` / `Mở rộng`) có **Auto Dark Mode** theo Windows 10/11.
+  - Khắc phục lỗi lặp chữ trên thanh địa chỉ trình duyệt (`Chrome`, `Edge`, `Brave`, `Firefox`, `Opera`, `Vivaldi`, ...).
+  - Phím tắt giống UniKey gốc: `Ctrl+Shift`, `Alt+Z`, `Ctrl+Shift+F5` (mở bảng điều khiển), `Ctrl+Shift+F6` (mở Công cụ chuyển mã), `Ctrl+Shift+F9` (chuyển mã nhanh clipboard).
+  - **Smart Switch** tự ghi nhớ chế độ V/E theo từng ứng dụng và **Danh sách loại trừ ứng dụng**.
+  - Trình soạn **Bảng gõ tắt** và **Công cụ chuyển mã Clipboard** (chuyển bảng mã, chữ HOA/thường, bỏ dấu) tích hợp sẵn.
+  - **Tự động cập nhật** trực tiếp qua GitHub Releases (`winhttp.dll` hệ thống).
+  - Khởi động cùng Windows tương thích chế độ nâng quyền qua Task Scheduler (`/RL HIGHEST`).
+- **Tiện ích bổ sung**:
+  - Công cụ dòng lệnh `uvconv` chuyển mã tệp văn bản, RTF và Clipboard (`Unicode`, `TCVN3`, `VNI-WIN`, `VIQR`, `VISCII`, `VPS`, `BK HCM 1/2`, `Windows-1258`, ...).
+  - Mô-đun Windows TSF IME (`unikey_tsf.dll`) đồng bộ cấu hình dùng chung qua Registry.

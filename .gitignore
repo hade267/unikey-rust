@@ -1,0 +1,36 @@
+# Rust / Cargo build outputs
+/target/
+/rust/target/
+**/*.rs.bk
+*.pdb
+
+# Compiled binaries & native artifacts
+*.exe
+*.dll
+*.lib
+*.exp
+*.o
+*.obj
+*.so
+*.dylib
+
+# Original C++ reference sources & archives (kept local only)
+/Uk362/
+/x-unikey-1.0.4/
+/Uk362src.zip
+/x-unikey-1.0.4.tar.bz2
+
+# Internal plans, notes & scratch files
+/docs/
+*.log
+*.tmp
+*.new
+
+# IDE, editors & OS metadata
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,7 @@
+[package]
+name = "unikey-core"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+unikey-config = { path = "../config" }

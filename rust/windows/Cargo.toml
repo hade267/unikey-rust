@@ -1,0 +1,14 @@
+[package]
+name = "unikey-windows"
+edition.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "unikey-rust"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+unikey-core = { path = "../core" }
+unikey-config = { path = "../config" }
+unikey-encoding = { path = "../encoding" }
+unikey-clipboard = { path = "../clipboard" }
