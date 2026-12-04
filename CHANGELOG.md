@@ -3,6 +3,12 @@
 Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhận tại tệp này.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/) và tuân thủ [Semantic Versioning](https://semver.org/).
 
+## [0.1.4] - 2026-12-04
+
+### Sửa lỗi
+- Giữ nguyên chữ thường sau khi chủ động bỏ dấu bằng phím lặp (`aaa → aa`): Space không còn khôi phục thành `aaa `. Áp dụng cho dấu mũ, dấu móc và đ; giữ đúng trạng thái khi Backspace qua dấu phân cách.
+- Kiểm thử hồi quy xác nhận từ tiếng Anh `cooks` vẫn tự khôi phục đúng khi nhấn Space.
+
 ## [0.1.3] - 2026-12-04
 
 ### Sửa lỗi
