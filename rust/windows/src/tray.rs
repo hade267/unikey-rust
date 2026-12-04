@@ -109,6 +109,12 @@ unsafe extern "system" {
     fn GetCursorPos(point: *mut Point) -> i32;
     fn DestroyMenu(menu: Handle) -> i32;
     fn PostMessageW(window: Handle, msg: u32, wp: usize, lp: isize) -> i32;
+    fn ChangeWindowMessageFilterEx(
+        window: Handle,
+        message: u32,
+        action: u32,
+        change_filter: Handle,
+    ) -> i32;
 }
 
 pub(crate) struct Tray {
@@ -149,6 +155,10 @@ impl Tray {
         let restart = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
         if restart == 0 {
             return Err(io::Error::last_os_error());
+        }
+        // Allow TaskbarCreated from medium-integrity explorer.exe even when running elevated (UIPI).
+        unsafe {
+            ChangeWindowMessageFilterEx(owner, restart, 1, NULL);
         }
         Ok(Self {
             owner,

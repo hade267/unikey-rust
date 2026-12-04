@@ -28,6 +28,8 @@ unsafe extern "system" {
     fn MessageBeep(kind: u32) -> i32;
     fn GetDlgCtrlID(window: Handle) -> i32;
     fn PostMessageW(window: Handle, msg: u32, wp: usize, lp: isize) -> i32;
+    fn SetTimer(window: Handle, id: usize, elapse_ms: u32, callback: Handle) -> usize;
+    fn KillTimer(window: Handle, id: usize) -> i32;
 }
 
 const TITLE: &str = "UniKey Rust";
@@ -63,7 +65,9 @@ const BTN_TOOLKIT: usize = 124;
 const BTN_RESET: usize = 125;
 const BTN_UPDATE: usize = 126;
 
+const WM_TIMER: u32 = 0x0113;
 const WM_UNIKEY_UPDATE_RESULT: u32 = 0x8007;
+const TRAY_RETRY_TIMER: usize = 1;
 const PANEL_ID: usize = 2;
 
 const METHODS: &[(Method, &str)] = &[
@@ -280,13 +284,7 @@ pub(crate) fn run() -> io::Result<()> {
     }
     let app = App::new(Some(Store::user()))?;
     app.panel.start_shell(app.window.0);
-    let launch_hidden = std::env::args_os().any(|arg| arg == "--startup")
-        && app
-            .panel
-            .tray
-            .borrow()
-            .as_ref()
-            .is_some_and(|tray| tray.visible);
+    let launch_hidden = std::env::args_os().any(|arg| arg == "--startup");
     if !launch_hidden {
         unsafe {
             ShowWindow(app.window.0, 5);
@@ -802,11 +800,18 @@ impl Panel {
 
     fn start_shell(&self, owner: Handle) {
         if let Ok(mut tray) = Tray::new(owner) {
-            let _ = tray.add(self.prefs.borrow().enabled);
+            let added = tray.add(self.prefs.borrow().enabled);
             self.tray.replace(Some(tray));
             self.apply_window_icon(owner, self.prefs.borrow().enabled);
+            if !added {
+                // Explorer's taskbar may still be initializing during Windows logon; retry every 1s.
+                unsafe {
+                    SetTimer(owner, TRAY_RETRY_TIMER, 1000, NULL);
+                }
+            }
         }
         self.attach_keyboard(owner);
+        crate::startup::sync_if_enabled();
         if let Ok(enabled) = crate::startup::enabled() {
             send(self.startup, BM_SETCHECK, usize::from(enabled), 0);
         }
@@ -1342,8 +1347,24 @@ unsafe extern "system" fn panel_proc(
         }
     }
     if msg == WM_DESTROY {
+        unsafe {
+            KillTimer(window, TRAY_RETRY_TIMER);
+        }
         panel.tray.borrow_mut().take();
         panel.keyboard.borrow_mut().take();
+    }
+    if msg == WM_TIMER && wp == TRAY_RETRY_TIMER {
+        let added = panel
+            .tray
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|tray| tray.visible || tray.add(panel.prefs.borrow().enabled));
+        if added {
+            unsafe {
+                KillTimer(window, TRAY_RETRY_TIMER);
+            }
+        }
+        return 0;
     }
     if msg == WM_CLOSE
         && panel
@@ -1440,8 +1461,14 @@ unsafe extern "system" fn panel_proc(
             .borrow_mut()
             .as_mut()
             .is_some_and(|tray| tray.add(panel.prefs.borrow().enabled));
-        if !restored {
-            tray::show(window);
+        if restored {
+            unsafe {
+                KillTimer(window, TRAY_RETRY_TIMER);
+            }
+        } else {
+            unsafe {
+                SetTimer(window, TRAY_RETRY_TIMER, 1000, NULL);
+            }
         }
         return 0;
     }

@@ -3,6 +3,14 @@
 Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhận tại tệp này.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/) và tuân thủ [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-04
+
+### Sửa lỗi
+- **Khởi động cùng Windows**:
+  - Đăng ký tác vụ Task Scheduler bằng XML chuẩn: cho phép khởi động khi dùng pin (`DisallowStartIfOnBatteries=false`), không bị tắt khi rút sạc (`StopIfGoingOnBatteries=false`), bỏ giới hạn tắt sau 72 giờ (`ExecutionTimeLimit=PT0S`), thêm trễ đăng nhập 3 giây (`Delay=PT3S`) và gán `WorkingDirectory`.
+  - Tự động nâng cấp/sửa tác vụ `UniKeyRustStartup` cũ ngay khi khởi chạy.
+  - Mở lọc UIPI (`ChangeWindowMessageFilterEx`) cho thông điệp `TaskbarCreated` và bổ sung timer tự gắn lại biểu tượng khay hệ thống khi khởi động `--startup` trước lúc `explorer.exe` hoàn tất.
+
 ## [0.1.0] - 2026-12-03
 
 ### Thêm mới
