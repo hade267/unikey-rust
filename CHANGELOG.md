@@ -5,6 +5,9 @@ Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhậ
 
 ## [0.1.2] - 2026-12-04
 
+### Thêm mới
+- Nút Giấy phép trong bảng điều khiển mở rộng: toàn văn GNU GPL v2 nhúng trong EXE, ghi công Phạm Kim Long và liên kết mã nguồn.
+
 ### Sửa lỗi
 - Giữ đúng lịch sử khi Backspace qua nhiều khoảng trắng hoặc dấu phân cách, tránh sửa nhầm từ trước.
 - Tải và ghi bản cập nhật trên luồng nền; giao diện tiếp tục xử lý phím và phục hồi trạng thái khi tải thất bại.

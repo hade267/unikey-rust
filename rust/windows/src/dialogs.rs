@@ -15,6 +15,11 @@ use unikey_clipboard::windows::{Clipboard, Mode};
 use unikey_config::MacroTable;
 use unikey_encoding::{Charset, LetterCase, Options};
 
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn SetFocus(window: Handle) -> Handle;
+}
+
 const DLG_STYLE: u32 = 0x10c8_0000; // WS_VISIBLE | WS_CAPTION | WS_SYSMENU
 const DLG_EX_STYLE: u32 = 0x0001_0001; // WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME
 const SUBCLASS_ID: usize = 99;
@@ -973,9 +978,138 @@ unsafe extern "system" fn toolkit_proc(
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
+const LICENSE_TEXT: &str = include_str!("../../../LICENSE");
+const LICENSE_CLOSE: usize = 501;
+
+struct LicenseDlg {
+    host: ModalHost,
+    palette: Palette,
+    closed: Cell<bool>,
+    text: Handle,
+}
+
+impl LicenseDlg {
+    fn new(owner: Handle) -> io::Result<Box<Self>> {
+        let host = ModalHost::open(
+            owner,
+            "UniKeyRust.License",
+            "Giấy phép UniKey Rust",
+            620,
+            480,
+        )?;
+        let palette = Palette::new(host.dpi, system::is_dark_mode())?;
+        let title = format!(
+            "UniKey Rust v{} — GNU GPL v2",
+            crate::updater::CURRENT_VERSION
+        );
+        host.ctrl("STATIC", &title, 0, 0, [16, 12, 588, 22], &palette.font)?;
+        host.ctrl("STATIC", "UniKey gốc: Phạm Kim Long. Bản Rust: hade267.\r\nMã nguồn: https://github.com/hade267/unikey-rust", 0, 0, [16, 38, 588, 42], &palette.font)?;
+        let text = host.ctrl(
+            "EDIT",
+            &LICENSE_TEXT.replace("\r\n", "\n").replace('\n', "\r\n"),
+            500,
+            WS_TABSTOP | WS_VSCROLL | 0x0080_0000 | 0x0004 | 0x0040 | 0x0800,
+            [16, 88, 588, 336],
+            &palette.font,
+        )?;
+        host.ctrl(
+            "BUTTON",
+            "Đóng",
+            LICENSE_CLOSE,
+            WS_TABSTOP | 1,
+            [504, 440, 100, 28],
+            &palette.font,
+        )?;
+        let dialog = Box::new(Self {
+            host,
+            palette,
+            closed: Cell::new(false),
+            text,
+        });
+        if unsafe {
+            SetWindowSubclass(
+                dialog.host.window.0,
+                Some(license_proc),
+                SUBCLASS_ID,
+                ptr::from_ref(dialog.as_ref()) as usize,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(dialog)
+    }
+}
+
+pub(crate) fn open_license_dialog(owner: Handle) -> io::Result<()> {
+    let dialog = LicenseDlg::new(owner)?;
+    unsafe {
+        SetFocus(dialog.text);
+    }
+    dialog.host.run_modal(&dialog.closed);
+    unsafe {
+        RemoveWindowSubclass(dialog.host.window.0, Some(license_proc), SUBCLASS_ID);
+    }
+    Ok(())
+}
+
+unsafe extern "system" fn license_proc(
+    hwnd: Handle,
+    msg: u32,
+    wp: usize,
+    lp: isize,
+    id: usize,
+    data: usize,
+) -> isize {
+    if msg == WM_NCDESTROY {
+        unsafe {
+            RemoveWindowSubclass(hwnd, Some(license_proc), id);
+        }
+        return unsafe { DefSubclassProc(hwnd, msg, wp, lp) };
+    }
+    let dialog = unsafe { &*(data as *const LicenseDlg) };
+    if msg == WM_CLOSE || (msg == WM_COMMAND && matches!(wp & 0xffff, LICENSE_CLOSE | 2)) {
+        dialog.closed.set(true);
+        return 0;
+    }
+    if matches!(msg, WM_CTLCOLORSTATIC | WM_CTLCOLORBTN | WM_CTLCOLOREDIT) {
+        return dialog.palette.ctl_color(msg, wp as Handle);
+    }
+    if msg == WM_NOTIFY
+        && let Some(result) = dialog.palette.custom_draw(lp)
+    {
+        return result;
+    }
+    if msg == 0x0014 {
+        // WM_ERASEBKGND
+        let mut rect = Rect::default();
+        unsafe {
+            GetClientRect(hwnd, &mut rect);
+            FillRect(wp as Handle, &rect, dialog.palette.canvas.0);
+        }
+        return 1;
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
 #[cfg(test)]
 mod macro_persistence_tests {
     use super::*;
+
+    #[test]
+    fn license_dialog_contains_the_complete_embedded_license_and_closes() {
+        let dialog = LicenseDlg::new(NULL).unwrap();
+        let mut buffer = vec![0u16; LICENSE_TEXT.len() * 2 + 1];
+        let length =
+            unsafe { GetWindowTextW(dialog.text, buffer.as_mut_ptr(), buffer.len() as i32) };
+        let content = String::from_utf16(&buffer[..length as usize]).unwrap();
+        assert_eq!(
+            content.replace("\r\n", "\n"),
+            LICENSE_TEXT.replace("\r\n", "\n")
+        );
+        send(dialog.host.window.0, WM_COMMAND, LICENSE_CLOSE, 0);
+        assert!(dialog.closed.get());
+    }
 
     #[test]
     fn deleting_all_macros_persists_an_empty_table() {

@@ -65,6 +65,7 @@ const BTN_ADMIN: usize = 123;
 const BTN_TOOLKIT: usize = 124;
 const BTN_RESET: usize = 125;
 const BTN_UPDATE: usize = 126;
+const BTN_LICENSE: usize = 127;
 
 const WM_TIMER: u32 = 0x0113;
 const WM_UNIKEY_UPDATE_RESULT: u32 = 0x8007;
@@ -637,6 +638,14 @@ impl App {
             [344, 292, 100, 28],
             &theme.font,
         )?;
+        let btn_license = layout.control(
+            "BUTTON",
+            "Giấy phép",
+            BTN_LICENSE,
+            WS_TABSTOP,
+            [228, 292, 108, 28],
+            &theme.font,
+        )?;
         expanded_controls.extend([
             btn_macros,
             btn_excluded,
@@ -645,6 +654,7 @@ impl App {
             btn_toolkit,
             btn_reset,
             btn_update,
+            btn_license,
         ]);
 
         // Load saved macros (user path or default %APPDATA%\UniKeyRust\macros.txt)
@@ -1123,6 +1133,19 @@ impl Panel {
         self.modal_open.set(false);
     }
 
+    fn open_license(&self, owner: Handle) {
+        if self.modal_open.replace(true) {
+            return;
+        }
+        if let Err(error) = dialogs::open_license_dialog(owner) {
+            let text = wide(&format!("Không thể mở giấy phép.\nChi tiết: {error}"));
+            unsafe {
+                MessageBoxW(owner, text.as_ptr(), wide("Giấy phép").as_ptr(), 0x10);
+            }
+        }
+        self.modal_open.set(false);
+    }
+
     fn quick_convert_clipboard(&self) {
         let (src, mode_val) = {
             let p = self.prefs.borrow();
@@ -1329,7 +1352,7 @@ impl Panel {
         let id = unsafe { GetDlgCtrlID(control) } as usize;
         let on_canvas = matches!(
             id,
-            BTN_CLOSE | BTN_QUIT | BTN_EXPAND | BTN_TOOLKIT | BTN_RESET | BTN_UPDATE
+            BTN_CLOSE | BTN_QUIT | BTN_EXPAND | BTN_TOOLKIT | BTN_RESET | BTN_UPDATE | BTN_LICENSE
         );
         let (bg, brush) = if on_canvas {
             (theme.canvas_color, theme.canvas.0)
@@ -1388,7 +1411,7 @@ unsafe extern "system" fn panel_proc(
         let nm = unsafe { &*(lp as *const NmHdr) };
         let on_canvas = matches!(
             nm.id_from,
-            BTN_CLOSE | BTN_QUIT | BTN_EXPAND | BTN_TOOLKIT | BTN_RESET | BTN_UPDATE
+            BTN_CLOSE | BTN_QUIT | BTN_EXPAND | BTN_TOOLKIT | BTN_RESET | BTN_UPDATE | BTN_LICENSE
         );
         let theme = panel.theme.borrow();
         let parent_bg = if on_canvas {
@@ -1686,6 +1709,10 @@ unsafe extern "system" fn panel_proc(
             }
             (BTN_TOOLKIT, 0) => {
                 panel.open_toolkit(window);
+                return 0;
+            }
+            (BTN_LICENSE, 0) => {
+                panel.open_license(window);
                 return 0;
             }
             (BTN_RESET, 0) => {
