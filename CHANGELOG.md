@@ -3,6 +3,11 @@
 Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhận tại tệp này.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/) và tuân thủ [Semantic Versioning](https://semver.org/).
 
+## [0.1.3] - 2026-12-04
+
+### Sửa lỗi
+- Bổ sung thông tin Windows File Details trong EXE: mô tả, tên sản phẩm, phiên bản tự lấy từ Cargo, tên tệp gốc và ghi công/GPL v2.
+
 ## [0.1.2] - 2026-12-04
 
 ### Thêm mới

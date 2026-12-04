@@ -1,6 +1,7 @@
 //! Pure-Rust COFF `.rsrc` builder that embeds:
 //! - Multi-size 32-bit ARGB application icon (`RT_ICON` 16/32/48 + `RT_GROUP_ICON` #1)
 //! - Windows Application Manifest (`RT_MANIFEST` #1: ComCtl32 v6 + Per-Monitor DPI v2 + requireAdministrator)
+//! - File/product versions and attribution (`RT_VERSION` #1)
 //!
 //! Emits a standalone COFF object directly into `unikey-rust.exe` with zero external tools.
 
@@ -72,11 +73,20 @@ fn main() {
 
     let require_admin = env::var("PROFILE").as_deref() == Ok("release");
     let manifest = build_manifest(require_admin);
+    let version = env::var("CARGO_PKG_VERSION").expect("package version missing");
+    let components = ["MAJOR", "MINOR", "PATCH"].map(|part| {
+        env::var(format!("CARGO_PKG_VERSION_{part}"))
+            .expect("version component missing")
+            .parse::<u16>()
+            .expect("Windows version components must fit in 16 bits")
+    });
+    let version_info = build_version_info(&version, components);
 
-    // Resource types MUST be sorted in ascending numeric order: 3, 14, 24.
+    // Resource types MUST be sorted in ascending numeric order: 3, 14, 16, 24.
     let types: &[ResourceType<'_>] = &[
         (3, &[(1, &icon16), (2, &icon32), (3, &icon48)]), // RT_ICON
         (14, &[(1, &group)]),                             // RT_GROUP_ICON
+        (16, &[(1, &version_info)]),                      // RT_VERSION
         (24, &[(1, manifest.as_bytes())]),                // RT_MANIFEST
     ];
 
@@ -85,6 +95,94 @@ fn main() {
     let path = out_dir.join("unikey_resources.o");
     fs::write(&path, obj).expect("write resource object");
     println!("cargo:rustc-link-arg-bin=unikey-rust={}", path.display());
+}
+
+// Version blocks use byte lengths except that string values count UTF-16 units.
+// Keys, values and child blocks start on DWORD boundaries as required by Win32.
+fn version_block(
+    key: &str,
+    kind: u16,
+    value_length: u16,
+    value: &[u8],
+    children: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut block = vec![0, 0];
+    block.extend_from_slice(&value_length.to_le_bytes());
+    block.extend_from_slice(&kind.to_le_bytes());
+    for unit in key.encode_utf16().chain([0]) {
+        block.extend_from_slice(&unit.to_le_bytes());
+    }
+    while !block.len().is_multiple_of(4) {
+        block.push(0);
+    }
+    block.extend_from_slice(value);
+    for child in children {
+        while !block.len().is_multiple_of(4) {
+            block.push(0);
+        }
+        block.extend_from_slice(child);
+    }
+    let length = u16::try_from(block.len()).expect("version block too large");
+    block[..2].copy_from_slice(&length.to_le_bytes());
+    block
+}
+
+fn build_version_info(version: &str, [major, minor, patch]: [u16; 3]) -> Vec<u8> {
+    let ms = (u32::from(major) << 16) | u32::from(minor);
+    let ls = u32::from(patch) << 16;
+    let fixed: Vec<u8> = [
+        0xfeef_04bd,
+        0x0001_0000, // signature, structure version
+        ms,
+        ls,
+        ms,
+        ls, // file and product versions
+        0x3f,
+        u32::from(version.contains('-')) * 2, // flags mask, prerelease flag
+        0x0004_0004,
+        1,
+        0,
+        0,
+        0, // Windows NT/Win32, application, subtype, date
+    ]
+    .into_iter()
+    .flat_map(u32::to_le_bytes)
+    .collect();
+    let strings: Vec<Vec<u8>> = [
+        ("CompanyName", "UniKey Rust contributors"),
+        ("FileDescription", "UniKey Rust Vietnamese Input Method"),
+        ("FileVersion", version),
+        ("InternalName", "unikey-rust"),
+        (
+            "LegalCopyright",
+            "UniKey: Phạm Kim Long; UniKey Rust contributors. GNU GPL v2.",
+        ),
+        ("OriginalFilename", "unikey-rust.exe"),
+        ("ProductName", "UniKey Rust"),
+        ("ProductVersion", version),
+        (
+            "Comments",
+            "GNU GPL v2; source: https://github.com/hade267/unikey-rust",
+        ),
+    ]
+    .into_iter()
+    .map(|(key, text)| {
+        let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
+        let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_le_bytes()).collect();
+        version_block(key, 1, units.len() as u16, &bytes, &[])
+    })
+    .collect();
+    let table = version_block("040904b0", 1, 0, &[], &strings); // en-US, Unicode
+    let string_info = version_block("StringFileInfo", 1, 0, &[], &[table]);
+    let translation = version_block("Translation", 0, 4, &[0x09, 0x04, 0xb0, 0x04], &[]);
+    let var_info = version_block("VarFileInfo", 1, 0, &[], &[translation]);
+    version_block(
+        "VS_VERSION_INFO",
+        0,
+        fixed.len() as u16,
+        &fixed,
+        &[string_info, var_info],
+    )
 }
 
 fn build_group_icon(entries: &[(u8, usize, u16)]) -> Vec<u8> {
