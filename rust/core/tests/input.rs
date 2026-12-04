@@ -1,6 +1,23 @@
 use unikey_core::{Engine, Method};
 
 #[test]
+fn repeated_boundaries_keep_backspace_at_the_actual_word() {
+    for separators in ["  ", " ,", "...", " \t "] {
+        let mut engine = Engine::new(Method::Telex);
+        let mut text = String::new();
+        for ch in format!("hoa{separators}").chars() {
+            apply(&mut text, engine.key(ch));
+        }
+        apply(&mut text, engine.backspace());
+        apply(&mut text, engine.key('f'));
+        let mut expected = format!("hoa{separators}");
+        expected.pop();
+        expected.push('f');
+        assert_eq!(text, expected);
+    }
+}
+
+#[test]
 fn sourceforge_785_accepts_semicolon_as_the_dot_below_key() {
     let keys = unikey_core::parse_keymap("; description\n; = Tone5 ; dấu nặng\n").unwrap();
     let mut engine = Engine::new(Method::Telex);

@@ -8,7 +8,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     ptr,
 };
 use unikey_clipboard::windows::{Clipboard, Mode};
@@ -249,7 +249,46 @@ struct MacroDlg {
     closed: Cell<bool>,
 }
 
+fn persist_macro_table(table: &MacroTable, path: &Path) -> io::Result<()> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    table.write(std::io::BufWriter::new(std::fs::File::create(path)?))
+}
+
+fn show_macro_save_error(owner: Handle, error: &io::Error) {
+    let text = wide(&format!("Không thể lưu bảng gõ tắt.\nChi tiết: {error}"));
+    unsafe {
+        MessageBoxW(owner, text.as_ptr(), wide("Bảng gõ tắt").as_ptr(), 0x10);
+    }
+}
+
 impl MacroDlg {
+    fn save(&self, destination: Option<PathBuf>) -> io::Result<()> {
+        let path = destination.or_else(|| self.path.borrow().clone());
+        let table = self.table.borrow();
+        if path.is_none() && table.is_empty() {
+            return Ok(());
+        }
+        let path = match path {
+            Some(path) => path,
+            None => system::default_macro_path()?,
+        };
+        persist_macro_table(&table, &path)?;
+        self.path.replace(Some(path));
+        Ok(())
+    }
+
+    fn try_close(&self, owner: Handle) {
+        match self.save(None) {
+            Ok(()) => self.closed.set(true),
+            Err(error) => show_macro_save_error(owner, &error),
+        }
+    }
+
     fn refresh_list(&self) {
         send(self.list, LB_RESETCONTENT, 0, 0);
         let table = self.table.borrow();
@@ -367,23 +406,7 @@ pub(crate) fn open_macro_editor(
         RemoveWindowSubclass(host.window.0, Some(macro_proc), SUBCLASS_ID);
     }
 
-    let table = dlg.table.into_inner();
-    let mut path = dlg.path.into_inner();
-    // Auto-persist to the active path or default `%APPDATA%\UniKeyRust\macros.txt` if non-empty.
-    if !table.is_empty() {
-        let target = path.clone().or_else(|| system::default_macro_path().ok());
-        if let Some(target_path) = target {
-            if let Some(parent) = target_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            if let Ok(file) = std::fs::File::create(&target_path)
-                && table.write(std::io::BufWriter::new(file)).is_ok()
-            {
-                path = Some(target_path);
-            }
-        }
-    }
-    Ok((table, path))
+    Ok((dlg.table.into_inner(), dlg.path.into_inner()))
 }
 
 unsafe extern "system" fn macro_proc(
@@ -433,7 +456,7 @@ unsafe extern "system" fn macro_proc(
         return res;
     }
     if msg == WM_CLOSE {
-        dlg.closed.set(true);
+        dlg.try_close(hwnd);
         return 0;
     }
     if msg == WM_COMMAND {
@@ -493,19 +516,14 @@ unsafe extern "system" fn macro_proc(
             }
             (213, 0) => {
                 if let Ok(Some(p)) = select_file(hwnd, "Lưu tệp gõ tắt", true)
-                    && let Ok(file) = std::fs::File::create(&p)
-                    && dlg
-                        .table
-                        .borrow()
-                        .write(std::io::BufWriter::new(file))
-                        .is_ok()
+                    && let Err(error) = dlg.save(Some(p))
                 {
-                    dlg.path.replace(Some(p));
+                    show_macro_save_error(hwnd, &error);
                 }
                 return 0;
             }
             (214, 0) | (2, 0) => {
-                dlg.closed.set(true);
+                dlg.try_close(hwnd);
                 return 0;
             }
             _ => {}
@@ -953,4 +971,31 @@ unsafe extern "system" fn toolkit_proc(
         }
     }
     unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+}
+
+#[cfg(test)]
+mod macro_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn deleting_all_macros_persists_an_empty_table() {
+        let path =
+            std::env::temp_dir().join(format!("unikey-empty-macros-{}.txt", std::process::id()));
+        let mut table = MacroTable::default();
+        table.insert("abc".into(), "old expansion".into()).unwrap();
+        persist_macro_table(&table, &path).unwrap();
+        table.remove("abc");
+        persist_macro_table(&table, &path).unwrap();
+        let reloaded =
+            MacroTable::read(std::io::BufReader::new(std::fs::File::open(&path).unwrap())).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(reloaded.is_empty());
+    }
+
+    #[test]
+    fn macro_save_reports_an_unwritable_destination() {
+        // A directory cannot be opened as the destination file, even when elevated.
+        let error = persist_macro_table(&MacroTable::default(), &std::env::temp_dir());
+        assert!(error.is_err());
+    }
 }

@@ -1247,9 +1247,8 @@ fn modifiers_down() -> bool {
 
 fn is_supported_layout(layout: Handle) -> bool {
     let raw = layout as usize;
-    let low = raw & 0xffff;
     let high = (raw >> 16) & 0x0fff;
-    (low == 0x0409 && high == 0x0409) || high == 0x0409
+    high == 0x0409
 }
 
 fn character(event: &KeyEvent, thread: u32) -> Option<char> {

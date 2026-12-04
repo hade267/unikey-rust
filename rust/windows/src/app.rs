@@ -16,6 +16,7 @@ use std::{
     io,
     path::PathBuf,
     ptr,
+    sync::mpsc::{self, Receiver},
     time::Duration,
 };
 use unikey_clipboard::windows::{Clipboard, Mode};
@@ -68,6 +69,7 @@ const BTN_UPDATE: usize = 126;
 const WM_TIMER: u32 = 0x0113;
 const WM_UNIKEY_UPDATE_RESULT: u32 = 0x8007;
 const TRAY_RETRY_TIMER: usize = 1;
+const UPDATE_DOWNLOAD_TIMER: usize = 2;
 const PANEL_ID: usize = 2;
 
 const METHODS: &[(Method, &str)] = &[
@@ -167,6 +169,7 @@ struct Panel {
     expanded_controls: Vec<Handle>,
     modal_open: Cell<bool>,
     update_in_flight: Cell<bool>,
+    update_download: RefCell<Option<Receiver<Result<PathBuf, String>>>>,
     pending_update: RefCell<Option<PathBuf>>,
     relaunch_admin: Cell<bool>,
     tray: RefCell<Option<Tray>>,
@@ -684,6 +687,7 @@ impl App {
             expanded_controls,
             modal_open: Cell::new(false),
             update_in_flight: Cell::new(false),
+            update_download: RefCell::new(None),
             pending_update: RefCell::new(None),
             relaunch_admin: Cell::new(false),
             tray: RefCell::new(None),
@@ -708,7 +712,31 @@ impl App {
     }
 }
 
+fn spawn_update_download(
+    work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static,
+) -> io::Result<Receiver<Result<PathBuf, String>>> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("unikey-download".into())
+        .spawn(move || {
+            let _ = sender.send(work().map_err(|error| error.to_string()));
+        })?;
+    Ok(receiver)
+}
+
 impl Panel {
+    fn request_exit(&self, owner: Handle, as_admin: bool) -> bool {
+        // Keep the owner and editor alive until its save/close operation finishes.
+        if self.modal_open.get() {
+            return false;
+        }
+        self.relaunch_admin.set(as_admin);
+        unsafe {
+            DestroyWindow(owner);
+        }
+        true
+    }
+
     fn scaled(&self, value: i32) -> i32 {
         value * self.dpi as i32 / 96
     }
@@ -871,13 +899,12 @@ impl Panel {
                 let answer = unsafe { MessageBoxW(owner, text.as_ptr(), caption.as_ptr(), 0x44) };
                 if answer == 6 {
                     // IDYES
-                    match updater::download_and_stage(&release) {
-                        Ok(staged) => {
-                            self.pending_update.replace(Some(staged));
+                    let download_release = release.clone();
+                    match self.begin_update_download(owner, move || {
+                        updater::download_and_stage(&download_release)
+                    }) {
+                        Ok(()) => {
                             self.modal_open.set(false);
-                            unsafe {
-                                DestroyWindow(owner);
-                            }
                             return;
                         }
                         Err(err) => {
@@ -913,6 +940,43 @@ impl Panel {
                 }
             }
         }
+    }
+
+    fn begin_update_download(
+        &self,
+        owner: Handle,
+        work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static,
+    ) -> io::Result<()> {
+        if self.update_in_flight.get() {
+            return Err(io::Error::other("đang xử lý cập nhật"));
+        }
+        if unsafe { SetTimer(owner, UPDATE_DOWNLOAD_TIMER, 100, NULL) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        match spawn_update_download(work) {
+            Ok(receiver) => {
+                self.update_download.replace(Some(receiver));
+                self.update_in_flight.set(true);
+                Ok(())
+            }
+            Err(error) => {
+                unsafe {
+                    KillTimer(owner, UPDATE_DOWNLOAD_TIMER);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn take_download_result(&self) -> Option<Result<PathBuf, String>> {
+        let result = match self.update_download.borrow().as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("luồng tải cập nhật đã dừng".into()),
+        };
+        self.update_download.borrow_mut().take();
+        self.update_in_flight.set(false);
+        Some(result)
     }
 
     fn attach_keyboard(&self, owner: Handle) {
@@ -1349,9 +1413,41 @@ unsafe extern "system" fn panel_proc(
     if msg == WM_DESTROY {
         unsafe {
             KillTimer(window, TRAY_RETRY_TIMER);
+            KillTimer(window, UPDATE_DOWNLOAD_TIMER);
         }
         panel.tray.borrow_mut().take();
         panel.keyboard.borrow_mut().take();
+    }
+    if msg == WM_TIMER && wp == UPDATE_DOWNLOAD_TIMER {
+        // A nested settings dialog owns its own message loop; finish only after it closes.
+        if panel.modal_open.get() {
+            return 0;
+        }
+        if let Some(result) = panel.take_download_result() {
+            unsafe {
+                KillTimer(window, UPDATE_DOWNLOAD_TIMER);
+            }
+            match result {
+                Ok(staged) => {
+                    panel.pending_update.replace(Some(staged));
+                    unsafe {
+                        DestroyWindow(window);
+                    }
+                }
+                Err(error) => {
+                    let text = wide(&format!("Không thể tải bản cập nhật.\nChi tiết: {error}"));
+                    unsafe {
+                        MessageBoxW(
+                            window,
+                            text.as_ptr(),
+                            wide("Cập nhật UniKey Rust").as_ptr(),
+                            0x10,
+                        );
+                    }
+                }
+            }
+        }
+        return 0;
     }
     if msg == WM_TIMER && wp == TRAY_RETRY_TIMER {
         let added = panel
@@ -1364,6 +1460,9 @@ unsafe extern "system" fn panel_proc(
                 KillTimer(window, TRAY_RETRY_TIMER);
             }
         }
+        return 0;
+    }
+    if msg == WM_CLOSE && panel.modal_open.get() {
         return 0;
     }
     if msg == WM_CLOSE
@@ -1438,14 +1537,11 @@ unsafe extern "system" fn panel_proc(
             Some(tray::Command::ConvertClipboard) => panel.quick_convert_clipboard(),
             Some(tray::Command::CheckUpdate) => panel.start_update_check(window, false),
             Some(tray::Command::ElevateAdmin) => {
-                panel.relaunch_admin.set(true);
-                unsafe {
-                    DestroyWindow(window);
-                }
+                panel.request_exit(window, true);
             }
-            Some(tray::Command::Quit) => unsafe {
-                DestroyWindow(window);
-            },
+            Some(tray::Command::Quit) => {
+                panel.request_exit(window, false);
+            }
             None => {}
         }
         return 0;
@@ -1499,9 +1595,7 @@ unsafe extern "system" fn panel_proc(
                 return 0;
             }
             (BTN_QUIT, 0) => {
-                unsafe {
-                    DestroyWindow(window);
-                }
+                panel.request_exit(window, false);
                 return 0;
             }
             (BTN_EXPAND, 0) => {
@@ -1586,10 +1680,7 @@ unsafe extern "system" fn panel_proc(
             }
             (BTN_ADMIN, 0) => {
                 if !panel.elevated {
-                    panel.relaunch_admin.set(true);
-                    unsafe {
-                        DestroyWindow(window);
-                    }
+                    panel.request_exit(window, true);
                 }
                 return 0;
             }
@@ -1614,6 +1705,96 @@ unsafe extern "system" fn panel_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_download_runs_off_the_window_thread() {
+        let window_thread = std::thread::current().id();
+        let (sender, receiver) = mpsc::channel();
+        let result = spawn_update_download(move || {
+            sender.send(std::thread::current().id()).unwrap();
+            Err(io::Error::other("controlled download failure"))
+        })
+        .unwrap();
+        assert_ne!(
+            receiver.recv_timeout(Duration::from_secs(2)).unwrap(),
+            window_thread
+        );
+        assert_eq!(
+            result
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap_err(),
+            "controlled download failure"
+        );
+    }
+
+    #[test]
+    fn window_keeps_handling_commands_during_download_and_recovers_from_failure() {
+        let app = App::new(None).unwrap();
+        let panel = &app.panel;
+        let (release, wait) = mpsc::channel();
+        panel
+            .begin_update_download(app.window.0, move || {
+                wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                Err(io::Error::other("test network failure"))
+            })
+            .unwrap();
+        assert!(panel.update_in_flight.get());
+        let enabled = panel.prefs.borrow().enabled;
+        send(app.window.0, WM_UNIKEY_TOGGLE, 0, 0);
+        assert_eq!(panel.prefs.borrow().enabled, !enabled);
+        assert!(panel.take_download_result().is_none());
+        release.send(()).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let result = loop {
+            if let Some(result) = panel.take_download_result() {
+                break result;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "download never finished"
+            );
+            std::thread::yield_now();
+        };
+        assert_eq!(result.unwrap_err(), "test network failure");
+        assert!(!panel.update_in_flight.get());
+        assert!(panel.update_download.borrow().is_none());
+        assert!(panel.pending_update.borrow().is_none());
+        send(app.window.0, WM_UNIKEY_TOGGLE, 0, 0);
+        assert_eq!(panel.prefs.borrow().enabled, enabled);
+    }
+
+    #[test]
+    fn completed_download_waits_for_modal_dialog_before_restarting() {
+        let app = App::new(None).unwrap();
+        let panel = &app.panel;
+        let (sender, receiver) = mpsc::channel();
+        let staged = PathBuf::from(r"C:\test\unikey-rust.exe.new");
+        panel.update_download.replace(Some(receiver));
+        panel.update_in_flight.set(true);
+        sender.send(Ok(staged.clone())).unwrap();
+        panel.modal_open.set(true);
+        send(app.window.0, WM_TIMER, UPDATE_DOWNLOAD_TIMER, 0);
+        assert!(panel.pending_update.borrow().is_none());
+        assert!(panel.update_in_flight.get());
+        panel.modal_open.set(false);
+        send(app.window.0, WM_TIMER, UPDATE_DOWNLOAD_TIMER, 0);
+        assert_eq!(*panel.pending_update.borrow(), Some(staged));
+        assert!(!panel.update_in_flight.get());
+    }
+
+    #[test]
+    fn quit_and_elevation_do_not_interrupt_a_modal_editor() {
+        let app = App::new(None).unwrap();
+        app.panel.modal_open.set(true);
+        assert!(!app.panel.request_exit(app.window.0, false));
+        assert!(!app.panel.request_exit(app.window.0, true));
+        assert!(!app.panel.relaunch_admin.get());
+        // The native window still processes commands after both exit attempts.
+        let enabled = app.panel.prefs.borrow().enabled;
+        send(app.window.0, WM_UNIKEY_TOGGLE, 0, 0);
+        assert_eq!(app.panel.prefs.borrow().enabled, !enabled);
+    }
 
     #[test]
     fn classic_unikey_panel_handles_expand_switch_keys_options_and_reset() {

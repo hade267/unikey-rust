@@ -31,22 +31,27 @@ impl Document {
     }
 
     pub(crate) fn with_settings(mut settings: SettingsSync) -> Self {
-        let _ = settings.poll();
+        let initial = settings.poll();
         let current = settings.current().clone();
         let mut engine = Engine::new(current.method);
         engine.set_modern_tones(current.modern);
         engine.set_spell_check(current.spell_check);
         engine.set_free_marking(current.free_marking);
         engine.set_macro_in_english(current.macro_in_english);
-        let mut doc = Self {
+        engine.set_macro_enabled(current.macro_enabled);
+        engine.set_quick_telex(current.quick_telex);
+        if let Some(keys) = settings.keymap() {
+            engine.set_keymap(keys.clone());
+        }
+        if let Some((_, Some(macros))) = initial {
+            engine.set_macros(macros);
+        }
+        Self {
             engine,
             last: None,
             tail: Vec::new(),
             settings,
-        };
-        doc.settings.invalidate();
-        doc.sync_settings();
-        doc
+        }
     }
 
     pub(crate) fn sync_settings(&mut self) {
@@ -56,6 +61,11 @@ impl Document {
             self.engine.set_spell_check(next.spell_check);
             self.engine.set_free_marking(next.free_marking);
             self.engine.set_macro_in_english(next.macro_in_english);
+            self.engine.set_macro_enabled(next.macro_enabled);
+            self.engine.set_quick_telex(next.quick_telex);
+            if let Some(keys) = self.settings.keymap() {
+                self.engine.set_keymap(keys.clone());
+            }
             if let Some(table) = macros {
                 self.engine.set_macros(table);
             }
@@ -303,5 +313,88 @@ impl ITfEditSession_Impl for KeyEdit_Impl {
             document.reset();
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::Settings;
+    use std::{fs, path::PathBuf};
+
+    struct Files(PathBuf);
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn type_text(doc: &mut Document, keys: &str) -> String {
+        doc.reset();
+        let mut text = String::new();
+        for key in keys.chars() {
+            let edit = doc.engine.key(key);
+            for _ in 0..edit.remove_chars {
+                text.pop();
+            }
+            text.push_str(&edit.insert);
+        }
+        text
+    }
+
+    #[test]
+    fn initial_and_changed_settings_apply_macro_quick_telex_and_keymaps() {
+        let directory =
+            std::env::temp_dir().join(format!("unikey-tsf-settings-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let _files = Files(directory.clone());
+        let macro_file = directory.join("macros.txt");
+        let keymap_file = directory.join("keys.txt");
+        fs::write(&macro_file, "vn:Vietnam\n").unwrap();
+        fs::write(&keymap_file, ";=Tone5\n").unwrap();
+        let mut settings = Settings {
+            macro_enabled: false,
+            quick_telex: true,
+            macro_file: Some(macro_file),
+            keymap_file: Some(keymap_file.clone()),
+            ..Settings::default()
+        };
+        let mut doc = Document::with_settings(SettingsSync::fixed(settings.clone()));
+        assert_eq!(type_text(&mut doc, "vn "), "vn ");
+        assert_eq!(type_text(&mut doc, "cc"), "ch");
+        assert_eq!(type_text(&mut doc, "a;"), "ạ");
+
+        settings.macro_enabled = true;
+        settings.quick_telex = false;
+        doc.settings.pending = Some(settings.clone());
+        doc.sync_settings();
+        assert_eq!(type_text(&mut doc, "vn "), "Vietnam ");
+        assert_eq!(type_text(&mut doc, "cc"), "cc");
+        assert_eq!(type_text(&mut doc, "a;"), "ạ");
+
+        // Reload a changed file, then clear it when the preference is removed.
+        fs::write(&keymap_file, "; = Tone1 ; changed length\n").unwrap();
+        doc.settings.pending = Some(settings.clone());
+        doc.sync_settings();
+        assert_eq!(type_text(&mut doc, "a;"), "á");
+        settings.keymap_file = None;
+        doc.settings.pending = Some(settings.clone());
+        doc.sync_settings();
+        assert_eq!(type_text(&mut doc, "as"), "á");
+        assert_eq!(type_text(&mut doc, "a;"), "a;");
+
+        // A missing selected keymap also removes the previous custom mapping.
+        settings.keymap_file = Some(keymap_file.clone());
+        doc.settings.pending = Some(settings.clone());
+        doc.sync_settings();
+        assert_eq!(type_text(&mut doc, "a;"), "á");
+        fs::remove_file(keymap_file).unwrap();
+        doc.settings.pending = Some(settings.clone());
+        doc.sync_settings();
+        assert_eq!(type_text(&mut doc, "as"), "á");
+
+        let mut initial_macros = Document::with_settings(SettingsSync::fixed(settings));
+        assert_eq!(type_text(&mut initial_macros, "vn "), "Vietnam ");
     }
 }

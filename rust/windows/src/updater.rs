@@ -141,7 +141,7 @@ fn update_shell_command(script: &str, current: &Path, staged: &Path) -> Command 
         .args(["/D", "/V:OFF", "/S", "/C"])
         .raw_arg(format!("\"{script}\""))
         .env("UNIKEY_UPD_NEW", staged)
-        .env("UNIKEY_UPD_CUR", &current)
+        .env("UNIKEY_UPD_CUR", current)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

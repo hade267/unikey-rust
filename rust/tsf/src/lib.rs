@@ -416,6 +416,7 @@ mod tests {
                     free_marking: true,
                     macro_in_english: false,
                     macro_file: None,
+                    ..Settings::default()
                 }),
             ))),
             _lifetime: Lifetime::new(),
@@ -469,6 +470,7 @@ mod tests {
                     free_marking: true,
                     macro_in_english: false,
                     macro_file: None,
+                    ..Settings::default()
                 }),
             ))),
             _lifetime: Lifetime::new(),
