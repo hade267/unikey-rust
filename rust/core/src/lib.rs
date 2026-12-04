@@ -65,6 +65,7 @@ struct WordFrame {
     word: Vec<char>,
     raw: Vec<char>,
     raw_offsets: Vec<usize>,
+    literal_undo_at: Option<usize>,
     separator: char,
 }
 
@@ -82,6 +83,7 @@ pub struct Engine {
     before: Vec<char>,
     raw: Vec<char>,
     raw_offsets: Vec<usize>,
+    literal_undo_at: Option<usize>,
     history: Vec<WordFrame>,
     escape: bool,
     telex_w_mapped: bool,
@@ -106,6 +108,7 @@ impl Default for Engine {
             before: Vec::new(),
             raw: Vec::new(),
             raw_offsets: Vec::new(),
+            literal_undo_at: None,
             history: Vec::new(),
             escape: false,
             telex_w_mapped: false,
@@ -187,6 +190,7 @@ impl Engine {
         self.word.clear();
         self.raw.clear();
         self.raw_offsets.clear();
+        self.literal_undo_at = None;
         self.escape = false;
         self.telex_w_mapped = false;
         self.quick_telex_pair = None;
@@ -295,6 +299,7 @@ impl Engine {
                 self.word = previous.word;
                 self.raw = previous.raw;
                 self.raw_offsets = previous.raw_offsets;
+                self.literal_undo_at = previous.literal_undo_at;
                 return Edit {
                     remove_chars: 1,
                     remove_utf16: previous.separator.len_utf16(),
@@ -312,6 +317,12 @@ impl Engine {
         self.raw_offsets.pop();
         self.raw
             .truncate(self.raw_offsets.last().copied().unwrap_or(0));
+        if self
+            .literal_undo_at
+            .is_some_and(|position| position > self.raw.len())
+        {
+            self.literal_undo_at = None;
+        }
         // Mirror `UkEngine::processBackspace`: when removing a trailing character that
         // did not carry the tone (e.g. `hoàn` -> Backspace -> `hòa` in classic mode),
         // re-relocate the remaining tone to its proper position.
@@ -337,6 +348,7 @@ impl Engine {
             word: std::mem::take(&mut self.word),
             raw: std::mem::take(&mut self.raw),
             raw_offsets: std::mem::take(&mut self.raw_offsets),
+            literal_undo_at: self.literal_undo_at.take(),
             separator,
         });
     }
@@ -462,6 +474,17 @@ impl Engine {
             return false;
         }
         if self.word == self.raw {
+            return false;
+        }
+        // Explicitly undoing a shape (aaa -> aa) commits literal text. Do not
+        // reinsert the consumed modifier at a boundary once no marks remain.
+        // Keep normal non-Vietnamese restoration (e.g. arr[0]) unchanged.
+        if self.literal_undo_at.is_some()
+            && !self.word.iter().any(|&ch| {
+                matches!(ch, 'đ' | 'Đ')
+                    || vowel(ch).is_some_and(|v| v.shape != Shape::Plain || v.tone != 0)
+            })
+        {
             return false;
         }
         match parse_syllable(&self.word) {
@@ -701,6 +724,9 @@ impl Engine {
                         _ => return false,
                     };
                     *ch = replacement;
+                    if !used {
+                        self.literal_undo_at.get_or_insert(self.raw.len() + 1);
+                    }
                     return used;
                 }
                 None => {
@@ -736,6 +762,9 @@ impl Engine {
                 _ => unreachable!(),
             };
             *ch = replacement;
+            if !used {
+                self.literal_undo_at.get_or_insert(self.raw.len() + 1);
+            }
             return used;
         }
         false
@@ -749,6 +778,7 @@ impl Engine {
             {
                 *last = key;
                 self.raw.push(key);
+                self.literal_undo_at.get_or_insert(self.raw.len());
                 return self.finish_edit();
             }
         }
@@ -877,6 +907,7 @@ impl Engine {
         if enabled {
             ShapeResult::Applied
         } else {
+            self.literal_undo_at.get_or_insert(self.raw.len() + 1);
             ShapeResult::Undone
         }
     }

@@ -1,6 +1,75 @@
 use unikey_core::{Engine, Method};
 
 #[test]
+fn cooks_restores_the_english_word_on_space() {
+    let mut engine = Engine::new(Method::Telex);
+    let mut text = String::new();
+    for key in "cooks ".chars() {
+        apply(&mut text, engine.key(key));
+        println!("{key:?} -> {text:?}");
+    }
+    assert_eq!(text, "cooks ");
+}
+
+#[test]
+fn standalone_aa_space_does_not_duplicate_the_restored_text() {
+    let mut engine = Engine::new(Method::Telex);
+    let mut text = String::new();
+    for key in "aa ".chars() {
+        let edit = engine.key(key);
+        apply(&mut text, edit);
+    }
+    assert_eq!(text, "â ");
+}
+
+#[test]
+fn repeated_telex_shape_undo_stays_literal_at_a_word_boundary() {
+    for (input, expected) in [
+        ("aaa ", "aa "),
+        ("eee ", "ee "),
+        ("ooo ", "oo "),
+        ("ddd ", "dd "),
+        ("ww ", "w "),
+        ("AAA ", "AA "),
+        ("aaa,", "aa,"),
+    ] {
+        assert_eq!(
+            type_word(Method::Telex, input),
+            expected,
+            "input: {input:?}"
+        );
+    }
+}
+
+#[test]
+fn shape_undo_survives_boundary_backspace_and_resets_when_deleted() {
+    let mut engine = Engine::new(Method::Telex);
+    let mut text = String::new();
+    for key in "aaa ".chars() {
+        apply(&mut text, engine.key(key));
+    }
+    assert_eq!(text, "aa ");
+    apply(&mut text, engine.backspace());
+    apply(&mut text, engine.key(' '));
+    assert_eq!(text, "aa ");
+    apply(&mut text, engine.backspace());
+    apply(&mut text, engine.backspace());
+    apply(&mut text, engine.key('a'));
+    apply(&mut text, engine.key(' '));
+    assert_eq!(text, "â ");
+    for key in "cafc ".chars() {
+        apply(&mut text, engine.key(key));
+    }
+    assert_eq!(text, "â cafc ");
+}
+
+#[test]
+fn vni_and_viqr_shape_undo_do_not_reinsert_the_modifier_on_space() {
+    assert_eq!(type_word(Method::Vni, "a66 "), "a6 ");
+    assert_eq!(type_word(Method::Viqr, "a^^ "), "a^ ");
+}
+
+#[test]
 fn repeated_boundaries_keep_backspace_at_the_actual_word() {
     for separators in ["  ", " ,", "...", " \t "] {
         let mut engine = Engine::new(Method::Telex);
