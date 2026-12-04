@@ -123,19 +123,30 @@ pub(crate) fn download_and_stage(release: &ReleaseInfo) -> io::Result<PathBuf> {
 
 pub(crate) fn launch_self_replace(staged: &Path) -> io::Result<()> {
     let current = std::env::current_exe()?;
-    Command::new("cmd.exe")
-        .args([
-            "/C",
-            "ping 127.0.0.1 -n 2 >nul & move /Y \"%UNIKEY_UPD_NEW%\" \"%UNIKEY_UPD_CUR%\" >nul 2>&1 || (ping 127.0.0.1 -n 3 >nul & move /Y \"%UNIKEY_UPD_NEW%\" \"%UNIKEY_UPD_CUR%\" >nul 2>&1) & start \"\" \"%UNIKEY_UPD_CUR%\"",
-        ])
+    update_shell_command(
+        "ping 127.0.0.1 -n 2 >nul & move /Y \"%UNIKEY_UPD_NEW%\" \"%UNIKEY_UPD_CUR%\" >nul 2>&1 || (ping 127.0.0.1 -n 3 >nul & move /Y \"%UNIKEY_UPD_NEW%\" \"%UNIKEY_UPD_CUR%\" >nul 2>&1) & start \"\" \"%UNIKEY_UPD_CUR%\"",
+        &current,
+        staged,
+    )
+        .spawn()?;
+    Ok(())
+}
+
+fn update_shell_command(script: &str, current: &Path, staged: &Path) -> Command {
+    let mut command = Command::new("cmd.exe");
+    command
+        // cmd.exe does not understand Rust's normal backslash-escaped quotes.
+        // /S strips the outer pair; keep the script's inner quotes verbatim.
+        // Paths stay in environment variables so shell characters remain data.
+        .args(["/D", "/V:OFF", "/S", "/C"])
+        .raw_arg(format!("\"{script}\""))
         .env("UNIKEY_UPD_NEW", staged)
         .env("UNIKEY_UPD_CUR", &current)
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    Ok(())
+        .stderr(Stdio::null());
+    command
 }
 
 pub(crate) fn format_changelog_preview(changelog: &str) -> String {
@@ -637,6 +648,66 @@ fn https_get(url: &str, headers: &str, max_bytes: usize) -> io::Result<Vec<u8>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_shell_preserves_quotes_and_literal_path_characters() {
+        let current = Path::new(r"C:\Apps & Tools\100%ready!\unikey-rust.exe");
+        let staged = staged_path(current);
+        let output = update_shell_command(
+            "echo \"%UNIKEY_UPD_NEW%\" & echo \"%UNIKEY_UPD_CUR%\"",
+            current,
+            &staged,
+        )
+        .stdout(Stdio::piped())
+        .output()
+        .unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<_> = stdout.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                format!("\"{}\"", staged.display()),
+                format!("\"{}\"", current.display())
+            ]
+        );
+    }
+
+    #[test]
+    fn update_shell_replaces_and_relaunches_a_path_with_spaces() {
+        let dir = std::env::temp_dir().join(format!(
+            "unikey updater {} & 100%ready! Ứng dụng",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let current = dir.join("updated app.exe");
+        let staged = staged_path(&current);
+        let fixture = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("whoami.exe");
+        let expected = Command::new(&fixture).output().unwrap();
+        assert!(expected.status.success());
+        fs::write(&current, b"old version").unwrap();
+        fs::copy(&fixture, &staged).unwrap();
+        // /B /WAIT keeps the harmless executable fixture hidden and captures its output.
+        let output = update_shell_command(
+            "move /Y \"%UNIKEY_UPD_NEW%\" \"%UNIKEY_UPD_CUR%\" >nul 2>&1 && start \"\" /B /WAIT \"%UNIKEY_UPD_CUR%\"",
+            &current,
+            &staged,
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+        let staged_exists = staged.exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(!staged_exists, "staged update was not moved");
+        assert_eq!(
+            output.stdout, expected.stdout,
+            "updated executable did not run: {output:?}"
+        );
+    }
 
     #[test]
     fn semver_comparison_handles_v_prefix_and_prerelease() {

@@ -6,6 +6,7 @@ Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhậ
 ## [0.1.1] - 2026-12-04
 
 ### Sửa lỗi
+- **Tự động cập nhật**: sửa cách truyền dấu ngoặc kép cho `cmd.exe` khi thay và mở lại tệp, tránh lỗi Windows không tìm thấy `\\`; giữ nguyên đường dẫn có khoảng trắng và ký tự đặc biệt.
 - **Khởi động cùng Windows**:
   - Đăng ký tác vụ Task Scheduler bằng XML chuẩn: cho phép khởi động khi dùng pin (`DisallowStartIfOnBatteries=false`), không bị tắt khi rút sạc (`StopIfGoingOnBatteries=false`), bỏ giới hạn tắt sau 72 giờ (`ExecutionTimeLimit=PT0S`), thêm trễ đăng nhập 3 giây (`Delay=PT3S`) và gán `WorkingDirectory`.
   - Tự động nâng cấp/sửa tác vụ `UniKeyRustStartup` cũ ngay khi khởi chạy.
