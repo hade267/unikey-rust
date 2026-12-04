@@ -3,6 +3,16 @@
 Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhận tại tệp này.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/) và tuân thủ [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-04
+
+### Sửa lỗi
+- Giữ đúng lịch sử khi Backspace qua nhiều khoảng trắng hoặc dấu phân cách, tránh sửa nhầm từ trước.
+- Tải và ghi bản cập nhật trên luồng nền; giao diện tiếp tục xử lý phím và phục hồi trạng thái khi tải thất bại.
+- Lưu bảng gõ tắt sau khi xóa hết mục; báo lỗi ghi tệp và giữ trình soạn mở để thử lại.
+- Sửa các lỗi Clippy trong kiểm tra keyboard layout và lệnh tự cập nhật; tách cổng Clippy/test trong workflow phát hành.
+- Tác vụ khởi động riêng theo SID người dùng, di chuyển tác vụ cũ đúng chủ sở hữu và báo lỗi khi không xóa được tác vụ.
+- Đồng bộ tùy chọn macro, Quick Telex và keymap tùy chỉnh trong TSF, bao gồm nạp ban đầu và làm mới khi thay đổi.
+
 ## [0.1.1] - 2026-12-04
 
 ### Sửa lỗi

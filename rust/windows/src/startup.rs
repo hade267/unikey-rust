@@ -1,6 +1,6 @@
 use crate::{
     system,
-    win32::{Handle, wide},
+    win32::{CloseHandle, Handle, wide},
 };
 use std::{
     ffi::c_void,
@@ -14,12 +14,21 @@ use std::{
 const USER: Handle = -2_147_483_647_isize as Handle; // HKEY_CURRENT_USER
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const VALUE: &str = "UniKeyRust";
-const TASK_NAME: &str = "UniKeyRustStartup";
+const LEGACY_TASK_NAME: &str = "UniKeyRustStartup";
 const MAX_COMMAND: usize = 260;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
+    fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+    fn GetTokenInformation(
+        token: Handle,
+        class: u32,
+        info: *mut c_void,
+        len: u32,
+        needed: *mut u32,
+    ) -> i32;
+    fn ConvertSidToStringSidW(sid: *const c_void, text: *mut *mut u16) -> i32;
     fn RegSetKeyValueW(
         root: Handle,
         path: *const u16,
@@ -42,95 +51,171 @@ unsafe extern "system" {
     fn RegDeleteKeyW(root: Handle, path: *const u16) -> i32;
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentProcess() -> Handle;
+    fn LocalFree(memory: Handle) -> Handle;
+}
+
+fn current_user_sid() -> io::Result<String> {
+    let mut token = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut needed = 0;
+    unsafe { GetTokenInformation(token, 1, ptr::null_mut(), 0, &mut needed) };
+    // TokenUser begins with SID_AND_ATTRIBUTES; usize storage provides pointer alignment.
+    let mut info = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
+    let ok =
+        unsafe { GetTokenInformation(token, 1, info.as_mut_ptr().cast(), needed, &mut needed) };
+    let error = io::Error::last_os_error();
+    unsafe { CloseHandle(token) };
+    if ok == 0 || info.is_empty() {
+        return Err(error);
+    }
+    let sid = info[0] as *const c_void;
+    let mut text = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut len = 0;
+    while unsafe { *text.add(len) } != 0 {
+        len += 1;
+    }
+    let value = String::from_utf16(unsafe { std::slice::from_raw_parts(text, len) });
+    unsafe { LocalFree(text.cast()) };
+    value.map_err(|_| io::Error::other("không đọc được SID người dùng"))
+}
+
+fn task_name_for_sid(sid: &str) -> String {
+    format!("{LEGACY_TASK_NAME}-{sid}")
+}
+
+fn task_owned_by(xml: &str, sid: &str) -> bool {
+    let Some(principals) = xml
+        .split_once("<Principals>")
+        .and_then(|(_, tail)| tail.split_once("</Principals>").map(|(body, _)| body))
+    else {
+        return false;
+    };
+    principals
+        .split_once("<UserId>")
+        .and_then(|(_, tail)| tail.split_once("</UserId>"))
+        .is_some_and(|(owner, _)| owner.trim() == sid)
+}
+
+fn owned_legacy_task(sid: &str) -> io::Result<Option<String>> {
+    Ok(query_task_xml(LEGACY_TASK_NAME)?.filter(|xml| task_owned_by(xml, sid)))
+}
+
 pub(crate) fn enabled() -> io::Result<bool> {
-    if task_exists() {
+    let sid = current_user_sid()?;
+    if query_task_xml(&task_name_for_sid(&sid))?.is_some() || owned_legacy_task(&sid)?.is_some() {
         return Ok(true);
     }
     read(RUN).map(|value| value.is_some())
 }
 
-/// Automatically upgrades an existing startup task (or legacy HKCU\Run entry) so
-/// battery limits, 72-hour execution timeout, logon delay, and moved executable paths
-/// are repaired transparently on launch.
+/// Migrate only this token user's legacy task; never alter another account's task.
 pub(crate) fn sync_if_enabled() {
     if !system::is_elevated() {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
-    if let Some(xml) = query_task_xml() {
-        let Some(exe_str) = exe.to_str() else {
-            return;
-        };
-        let needs_repair = xml
-            .contains("<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>")
+    let _ = sync_current_user();
+}
+
+fn sync_current_user() -> io::Result<()> {
+    let sid = current_user_sid()?;
+    let exe = std::env::current_exe()?;
+    let current = query_task_xml(&task_name_for_sid(&sid))?;
+    let legacy = owned_legacy_task(&sid)?;
+    let configured = current.as_ref().or(legacy.as_ref());
+    if let Some(xml) = configured {
+        let exe_str = exe
+            .to_str()
+            .ok_or_else(|| io::Error::other("đường dẫn không hợp lệ"))?;
+        let needs_repair = current.is_none()
+            || xml.contains("<DisallowStartIfOnBatteries>true</DisallowStartIfOnBatteries>")
             || xml.contains("<StopIfGoingOnBatteries>true</StopIfGoingOnBatteries>")
             || !xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>")
             || !xml.contains("<Delay>PT3S</Delay>")
             || !xml.contains(&xml_escape(exe_str));
         if needs_repair {
-            let _ = create_elevated_task(&exe);
+            create_elevated_task(&exe, &sid)?;
         }
-        let _ = write(RUN, None);
-    } else if read(RUN).ok().flatten().is_some() && create_elevated_task(&exe).is_ok() {
-        let _ = write(RUN, None);
+    } else if read(RUN)?.is_some() {
+        create_elevated_task(&exe, &sid)?;
+    } else {
+        return Ok(());
     }
+    if legacy.is_some() {
+        delete_task(LEGACY_TASK_NAME)?;
+    }
+    write(RUN, None)
 }
 
 pub(crate) fn set(enabled: bool) -> io::Result<()> {
+    let sid = current_user_sid()?;
     if enabled {
         let exe = std::env::current_exe()?;
-        if system::is_elevated() && create_elevated_task(&exe).is_ok() {
-            // Remove legacy HKCU\Run entry so Windows does not attempt a blocked duplicate launch.
-            let _ = write(RUN, None);
-            return Ok(());
+        if system::is_elevated() {
+            create_elevated_task(&exe, &sid)?;
+            if owned_legacy_task(&sid)?.is_some() {
+                delete_task(LEGACY_TASK_NAME)?;
+            }
+            return write(RUN, None);
         }
         write(RUN, Some(&command(&exe)?))
     } else {
-        let _ = delete_elevated_task();
-        write(RUN, None)
+        disable_with(
+            || {
+                delete_task(&task_name_for_sid(&sid))?;
+                if owned_legacy_task(&sid)?.is_some() {
+                    delete_task(LEGACY_TASK_NAME)?;
+                }
+                Ok(())
+            },
+            || write(RUN, None),
+        )
     }
 }
 
-fn task_exists() -> bool {
-    Command::new("schtasks.exe")
-        .args(["/Query", "/TN", TASK_NAME])
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+fn disable_with(
+    delete: impl FnOnce() -> io::Result<()>,
+    clear_run: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    delete()?;
+    clear_run()
 }
 
-fn query_task_xml() -> Option<String> {
+fn task_missing(task_name: &str) -> io::Result<bool> {
+    let root = std::env::var_os("SystemRoot")
+        .ok_or_else(|| io::Error::other("không tìm thấy SystemRoot"))?;
+    match fs::metadata(
+        Path::new(&root)
+            .join("System32")
+            .join("Tasks")
+            .join(task_name),
+    ) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+fn query_task_xml(task_name: &str) -> io::Result<Option<String>> {
     let out = Command::new("schtasks.exe")
-        .args(["/Query", "/TN", TASK_NAME, "/XML"])
+        .args(["/Query", "/TN", task_name, "/XML"])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+        .output()?;
     if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-fn current_user_id() -> Option<String> {
-    let user = std::env::var("USERNAME").ok()?;
-    let user = user.trim();
-    if user.is_empty() {
-        return None;
-    }
-    if let Ok(domain) = std::env::var("USERDOMAIN") {
-        let domain = domain.trim();
-        if !domain.is_empty() {
-            return Some(format!("{domain}\\{user}"));
+        if task_missing(task_name)? {
+            return Ok(None);
         }
+        return Err(io::Error::other("không thể đọc tác vụ khởi động"));
     }
-    Some(user.to_string())
+    Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
 fn xml_escape(input: &str) -> String {
@@ -158,6 +243,7 @@ fn build_task_xml(executable: &Path, user_id: Option<&str>) -> io::Result<String
             "đường dẫn UniKey phải là đường dẫn tuyệt đối",
         ));
     }
+    let task_name = task_name_for_sid(user_id.unwrap_or_default());
     let cmd_xml = xml_escape(exe_str);
     let dir_xml = executable
         .parent()
@@ -178,7 +264,7 @@ fn build_task_xml(executable: &Path, user_id: Option<&str>) -> io::Result<String
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Khởi động UniKey Rust cùng Windows với quyền quản trị</Description>
-    <URI>\{TASK_NAME}</URI>
+    <URI>\{task_name}</URI>
   </RegistrationInfo>
   <Triggers>
     <LogonTrigger>
@@ -231,16 +317,16 @@ fn encode_utf16le_bom(text: &str) -> Vec<u8> {
     out
 }
 
-fn create_elevated_task(executable: &Path) -> io::Result<()> {
-    let user = current_user_id();
-    let xml = build_task_xml(executable, user.as_deref())?;
+fn create_elevated_task(executable: &Path, sid: &str) -> io::Result<()> {
+    let task_name = task_name_for_sid(sid);
+    let xml = build_task_xml(executable, Some(sid))?;
     let xml_path =
         std::env::temp_dir().join(format!("unikey_rust_task_{}.xml", std::process::id()));
     fs::write(&xml_path, encode_utf16le_bom(&xml))?;
     let status = Command::new("schtasks.exe")
         .arg("/Create")
         .arg("/TN")
-        .arg(TASK_NAME)
+        .arg(&task_name)
         .arg("/XML")
         .arg(&xml_path)
         .arg("/F")
@@ -259,15 +345,22 @@ fn create_elevated_task(executable: &Path) -> io::Result<()> {
     }
 }
 
-fn delete_elevated_task() -> io::Result<()> {
+fn delete_task(task_name: &str) -> io::Result<()> {
     let status = Command::new("schtasks.exe")
-        .args(["/Delete", "/TN", TASK_NAME, "/F"])
+        .args(["/Delete", "/TN", task_name, "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()?;
-    if status.success() {
+    task_deletion_result(status.success(), || task_missing(task_name))
+}
+
+fn task_deletion_result(
+    success: bool,
+    missing: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<()> {
+    if success || missing()? {
         Ok(())
     } else {
         Err(io::Error::other("không thể xóa tác vụ khởi động"))
@@ -346,6 +439,79 @@ fn write(key: &str, data: Option<&[u16]>) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_tasks_for_two_accounts_do_not_replace_each_other() {
+        let a = build_task_xml(Path::new(r"C:\Apps\unikey.exe"), Some("S-1-5-21-1001")).unwrap();
+        let b = build_task_xml(Path::new(r"C:\Apps\unikey.exe"), Some("S-1-5-21-1002")).unwrap();
+        assert!(a.contains("<URI>\\UniKeyRustStartup-S-1-5-21-1001</URI>"));
+        assert!(b.contains("<URI>\\UniKeyRustStartup-S-1-5-21-1002</URI>"));
+    }
+
+    #[test]
+    fn failed_task_deletion_does_not_report_disabled() {
+        let cleared = std::cell::Cell::new(false);
+        let result = disable_with(
+            || Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            || {
+                cleared.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!cleared.get());
+    }
+
+    #[test]
+    fn legacy_migration_requires_principal_sid_not_trigger_or_environment_name() {
+        let xml = r#"<Task><Triggers><LogonTrigger><UserId>S-1-5-21-1001</UserId></LogonTrigger></Triggers><Principals><Principal id="Author"><UserId>S-1-5-21-1002</UserId><LogonType>InteractiveToken</LogonType></Principal></Principals></Task>"#;
+        assert!(!task_owned_by(xml, "S-1-5-21-1001"));
+        assert!(task_owned_by(xml, "S-1-5-21-1002"));
+        assert!(!task_owned_by(
+            "<Task><Principals><Principal><UserId>PC\\Alice</UserId></Principal></Principals></Task>",
+            "S-1-5-21-1001"
+        ));
+        assert!(!task_owned_by("<Task/>", "S-1-5-21-1001"));
+    }
+
+    #[test]
+    fn task_deletion_is_idempotent_but_preserves_probe_and_service_failures() {
+        assert!(task_deletion_result(false, || Ok(true)).is_ok());
+        assert!(task_deletion_result(false, || Ok(false)).is_err());
+        assert_eq!(
+            task_deletion_result(false, || Err(io::Error::from(
+                io::ErrorKind::PermissionDenied
+            )))
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(
+            task_deletion_result(true, || panic!("successful deletion needs no probe")).is_ok()
+        );
+        let cleared = std::cell::Cell::new(false);
+        disable_with(
+            || Ok(()),
+            || {
+                cleared.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(cleared.get());
+    }
+
+    #[test]
+    fn token_sid_can_be_read_without_modifying_startup_configuration() {
+        let sid = current_user_sid().unwrap();
+        assert!(sid.starts_with("S-1-"));
+        assert!(
+            sid.bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b'S')
+        );
+        let xml = build_task_xml(Path::new(r"C:\Apps\unikey.exe"), Some(&sid)).unwrap();
+        assert!(task_owned_by(&xml, &sid));
+    }
 
     #[test]
     fn startup_command_round_trips_through_test_registry_key() {

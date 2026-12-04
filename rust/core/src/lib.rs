@@ -330,9 +330,6 @@ impl Engine {
     }
 
     fn push_history(&mut self, separator: char) {
-        if self.word.is_empty() {
-            return;
-        }
         if self.history.len() >= MAX_HISTORY_WORDS {
             self.history.remove(0);
         }

@@ -167,6 +167,9 @@ pub extern "system" fn DllUnregisterServer() -> HRESULT {
 
 #[cfg(test)]
 mod tests {
+    // Both integration tests create objects counted by DllCanUnloadNow.
+    static COM_LIFETIME_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     use super::*;
     use crate::settings::Settings;
     use unikey_core::Method;
@@ -293,6 +296,7 @@ mod tests {
 
     #[test]
     fn exported_factory_creates_the_tsf_processor_without_registration() {
+        let _guard = COM_LIFETIME_TESTS.lock().unwrap();
         let mut value = ptr::null_mut();
         unsafe {
             assert_eq!(
@@ -318,6 +322,7 @@ mod tests {
 
     #[test]
     fn tsf_registers_local_profile_and_composes_in_real_tsf_context() {
+        let _guard = COM_LIFETIME_TESTS.lock().unwrap();
         unsafe {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
         }
@@ -416,6 +421,7 @@ mod tests {
                     free_marking: true,
                     macro_in_english: false,
                     macro_file: None,
+                    ..Settings::default()
                 }),
             ))),
             _lifetime: Lifetime::new(),
@@ -469,6 +475,7 @@ mod tests {
                     free_marking: true,
                     macro_in_english: false,
                     macro_file: None,
+                    ..Settings::default()
                 }),
             ))),
             _lifetime: Lifetime::new(),

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     fs,
     io::BufReader,
@@ -8,7 +9,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use unikey_config::MacroTable;
-use unikey_core::Method;
+use unikey_core::{KeyAction, Method, parse_keymap};
 use windows::{
     Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW},
     core::PCWSTR,
@@ -28,7 +29,10 @@ pub(crate) struct Settings {
     pub spell_check: bool,
     pub free_marking: bool,
     pub macro_in_english: bool,
+    pub macro_enabled: bool,
+    pub quick_telex: bool,
     pub macro_file: Option<PathBuf>,
+    pub keymap_file: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -40,7 +44,10 @@ impl Default for Settings {
             spell_check: true,
             free_marking: true,
             macro_in_english: false,
+            macro_enabled: true,
+            quick_telex: false,
             macro_file: None,
+            keymap_file: None,
         }
     }
 }
@@ -77,6 +84,7 @@ impl Settings {
             free_marking: flags & 32 == 0,
             macro_in_english: flags & 64 != 0,
             macro_file,
+            ..Self::default()
         })
     }
 
@@ -94,7 +102,7 @@ impl Settings {
             return None;
         }
         let (macro_file, rest) = decode_len_path(rest)?;
-        let (_keymap_file, rest) = decode_len_path(rest)?;
+        let (keymap_file, rest) = decode_len_path(rest)?;
         if !rest.is_empty() {
             return None;
         }
@@ -105,7 +113,10 @@ impl Settings {
             spell_check: flags & (1 << 4) == 0,
             free_marking: flags & (1 << 5) == 0,
             macro_in_english: flags & (1 << 6) != 0,
+            macro_enabled: flags & (1 << 7) == 0,
+            quick_telex: flags & (1 << 8) != 0,
             macro_file,
+            keymap_file,
         })
     }
 }
@@ -146,7 +157,11 @@ pub(crate) struct SettingsSync {
     current: Settings,
     last_check: Option<Instant>,
     macro_stamp: Option<(PathBuf, Option<SystemTime>, u64)>,
+    keymap_stamp: Option<(PathBuf, Option<SystemTime>, u64)>,
+    keymap: Option<BTreeMap<char, KeyAction>>,
     locked: bool,
+    #[cfg(test)]
+    pub(crate) pending: Option<Settings>,
 }
 
 impl SettingsSync {
@@ -155,17 +170,24 @@ impl SettingsSync {
             current: Settings::default(),
             last_check: None,
             macro_stamp: None,
+            keymap_stamp: None,
+            keymap: None,
             locked: false,
+            #[cfg(test)]
+            pending: None,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn fixed(settings: Settings) -> Self {
         Self {
-            current: settings,
+            current: settings.clone(),
             last_check: Some(Instant::now()),
             macro_stamp: None,
+            keymap_stamp: None,
+            keymap: None,
             locked: true,
+            pending: Some(settings),
         }
     }
 
@@ -179,9 +201,17 @@ impl SettingsSync {
         &self.current
     }
 
+    pub(crate) fn keymap(&self) -> Option<&BTreeMap<char, KeyAction>> {
+        self.keymap.as_ref()
+    }
+
     /// Refreshes settings from `HKCU\Software\UniKeyRust` if stale.
     /// Returns `Some((new_settings, optional_new_macros))` when anything changed.
     pub(crate) fn poll(&mut self) -> Option<(Settings, Option<MacroTable>)> {
+        #[cfg(test)]
+        if let Some(next) = self.pending.take() {
+            return self.refresh(next);
+        }
         if self.locked {
             return None;
         }
@@ -194,12 +224,46 @@ impl SettingsSync {
         }
         self.last_check = Some(now);
         let next = read_registry(SUBKEY).unwrap_or_default();
+        self.refresh(next)
+    }
+
+    fn refresh(&mut self, next: Settings) -> Option<(Settings, Option<MacroTable>)> {
         let macros = self.refresh_macros(next.macro_file.as_ref());
-        if next != self.current || macros.is_some() {
+        let keymap_changed = self.refresh_keymap(next.keymap_file.as_ref());
+        if next != self.current || macros.is_some() || keymap_changed {
             self.current = next.clone();
             Some((next, macros))
         } else {
             None
+        }
+    }
+
+    fn refresh_keymap(&mut self, path: Option<&PathBuf>) -> bool {
+        let Some(path) = path else {
+            self.keymap_stamp = None;
+            return self.keymap.take().is_some();
+        };
+        let loaded = (|| {
+            let meta = fs::metadata(path).ok()?;
+            let stamp = (path.clone(), meta.modified().ok(), meta.len());
+            if self.keymap_stamp.as_ref() == Some(&stamp) {
+                return Some((stamp, None));
+            }
+            let text = fs::read_to_string(path).ok()?;
+            let keys = parse_keymap(&text).ok()?;
+            Some((stamp, Some(keys)))
+        })();
+        match loaded {
+            Some((stamp, Some(keys))) => {
+                self.keymap_stamp = Some(stamp);
+                self.keymap = Some(keys);
+                true
+            }
+            Some((_, None)) => false,
+            None => {
+                self.keymap_stamp = None;
+                self.keymap.take().is_some()
+            }
         }
     }
 
@@ -263,6 +327,26 @@ fn read_registry(subkey: &str) -> Option<Settings> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn v2(flags: u16, keymap: &str) -> Vec<u8> {
+        let mut bytes = Vec::from(MAGIC_V2);
+        bytes.extend_from_slice(&flags.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0, 0, 0, 0]); // method, mode, charset, macro length
+        let units: Vec<_> = keymap.encode_utf16().collect();
+        bytes.extend_from_slice(&(units.len() as u16).to_le_bytes());
+        for unit in units {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn v2_preserves_macro_quick_telex_and_keymap_preferences() {
+        let base = Settings::decode(&v2(1, "")).unwrap();
+        assert_ne!(Settings::decode(&v2(1 | (1 << 7), "")).unwrap(), base);
+        assert_ne!(Settings::decode(&v2(1 | (1 << 8), "")).unwrap(), base);
+        assert_ne!(Settings::decode(&v2(1, r"C:\keys.txt")).unwrap(), base);
+    }
 
     #[test]
     fn decodes_shared_windows_preferences_format() {

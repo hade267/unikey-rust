@@ -89,7 +89,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "unikey-clipboard"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "unikey-encoding",
  "unikey-rtf",
@@ -97,25 +97,25 @@ dependencies = [
 
 [[package]]
 name = "unikey-config"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "unikey-encoding",
 ]
 
 [[package]]
 name = "unikey-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "unikey-config",
 ]
 
 [[package]]
 name = "unikey-encoding"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "unikey-rtf"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "encoding_rs",
  "unikey-encoding",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "unikey-tsf"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "unikey-config",
  "unikey-core",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "unikey-windows"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "unikey-clipboard",
  "unikey-config",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "uvconv"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "unikey-clipboard",
  "unikey-encoding",
