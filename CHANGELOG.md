@@ -3,7 +3,7 @@
 Mọi thay đổi đáng chú ý của **UniKey Rust** đều được ghi nhận tại tệp này.
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/) và tuân thủ [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.1.2] - 2026-12-04
 
 ### Sửa lỗi
 - Giữ đúng lịch sử khi Backspace qua nhiều khoảng trắng hoặc dấu phân cách, tránh sửa nhầm từ trước.
